@@ -164,6 +164,10 @@ target_link_libraries(dqiv_save_tests PRIVATE dqiv_core)
 add_executable(dqiv_battle_tests EXCLUDE_FROM_ALL tests/battle/battle_windows_tests.cpp)
 target_link_libraries(dqiv_battle_tests PRIVATE dqiv_core)
 
+enable_testing()
+add_test(NAME dqiv_save_tests COMMAND dqiv_save_tests)
+add_test(NAME dqiv_battle_tests COMMAND dqiv_battle_tests)
+
 # The original game (decompiled sources), each DS overlay in its own sections.
 include(cmake/NativeOverlays.cmake)
 file(GLOB_RECURSE DQIV_GAME_SOURCES CONFIGURE_DEPENDS "game/src/*.cpp")

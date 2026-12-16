@@ -121,6 +121,18 @@ GameServices::~GameServices() {
     drainQuarantine();
     allocations().clear(); heaps().clear(); g_appHeap = {}; g_compressedDataPtrs[0] = g_compressedDataPtrs[1] = nullptr; mounted = nullptr;
 }
+namespace {
+const std::pair<void* const, Allocation>* findAllocation(const void* pointer) {
+    if(!pointer)return nullptr;
+    auto& all=allocations();
+    auto it=all.upper_bound(const_cast<void*>(pointer));
+    if(it==all.begin())return nullptr;
+    --it;
+    const auto address=reinterpret_cast<std::uintptr_t>(pointer);
+    const auto start=reinterpret_cast<std::uintptr_t>(it->first);
+    return address>=start&&address-start<it->second.size?&*it:nullptr;
+}
+}
 std::size_t liveGameAllocations() { return allocations().size(); }
 std::vector<std::uint8_t> readGameFile(const std::string& name) { return assets().contains(name) ? assets().read(name) : std::vector<std::uint8_t>{}; }
 bool isGameTextPointer(std::uintptr_t value) {
@@ -129,11 +141,7 @@ bool isGameTextPointer(std::uintptr_t value) {
     // Host stacks/static data are often below that range. Check ownership
     // without dereferencing arbitrary message IDs as addresses.
     if(!value)return false;
-    auto it=allocations().upper_bound(reinterpret_cast<void*>(value));
-    if(it!=allocations().begin()) {
-        --it;const auto start=reinterpret_cast<std::uintptr_t>(it->first);
-        if(value>=start&&value-start<it->second.size)return true;
-    }
+    if(findAllocation(reinterpret_cast<const void*>(value)))return true;
 #ifdef _WIN32
     MEMORY_BASIC_INFORMATION info{};
     if(!VirtualQuery(reinterpret_cast<void*>(value),&info,sizeof(info))||info.State!=MEM_COMMIT||
@@ -146,7 +154,7 @@ bool isGameTextPointer(std::uintptr_t value) {
 #else
     // Active caller frames, from this one up to the top of the running stack.
     const auto stack=pc::currentNativeStack();
-    const auto frame=reinterpret_cast<std::uintptr_t>(&it);
+    const auto frame=reinterpret_cast<std::uintptr_t>(&stack);
     if(value>=std::max(stack.low,frame)&&value<stack.high)return true;
     // The executable's own data: its loaded segments, holes between them excluded.
     struct Segment {std::uintptr_t begin,end;};
@@ -165,20 +173,14 @@ bool isGameTextPointer(std::uintptr_t value) {
 #endif
 }
 std::size_t gameBytesAfter(const void* pointer) {
-    const auto value=reinterpret_cast<std::uintptr_t>(pointer);
-    auto it=allocations().upper_bound(const_cast<void*>(pointer));
-    if(it==allocations().begin())return 0;
-    --it;const auto start=reinterpret_cast<std::uintptr_t>(it->first);
-    return value>=start&&value-start<it->second.size?it->second.size-(value-start):0;
+    const auto* found=findAllocation(pointer);
+    if(!found)return 0;
+    return found->second.size-(reinterpret_cast<std::uintptr_t>(pointer)-reinterpret_cast<std::uintptr_t>(found->first));
 }
 std::span<const std::uint8_t> gameAllocation(const void* pointer) {
-    const auto address = reinterpret_cast<std::uintptr_t>(pointer);
-    for (const auto& [p, a] : allocations()) {
-        const auto begin = reinterpret_cast<std::uintptr_t>(p);
-        if (address >= begin && address - begin < a.size)
-            return {static_cast<const std::uint8_t*>(pointer), a.size - (address - begin)};
-    }
-    throw std::runtime_error("Resource pointer is outside a game allocation");
+    const auto size=gameBytesAfter(pointer);
+    if(!size)throw std::runtime_error("Resource pointer is outside a game allocation");
+    return {static_cast<const std::uint8_t*>(pointer),size};
 }
 }
 void initHeap(DssHeap* h, unsigned int s0, unsigned int s1, unsigned int s2, int) {

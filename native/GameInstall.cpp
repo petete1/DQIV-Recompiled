@@ -29,6 +29,7 @@ private:
 };
 void extract(Source& source,const FileRanges& files,const std::filesystem::path& folder) {
     for(const auto& [name,range]:files) {
+        if(name.find("..")!=std::string::npos)continue; // skip parent-dir traversal entries
         const auto path=folder/std::filesystem::path(std::u8string(name.begin(),name.end()));
         std::filesystem::create_directories(path.parent_path());
         const auto bytes=source.read(range);
@@ -70,6 +71,7 @@ FileRanges romFiles(Source& rom) {
 // Zip archive (the Android .obb): central directory entries stored without
 // compression, as the data file keeps its sounds.
 FileRanges zipFiles(Source& zip,const std::string& folder,const std::string& prefix) {
+    if(zip.size()<22)throw std::runtime_error("Not a zip archive");
     const std::uint64_t tail=std::min<std::uint64_t>(zip.size(),65536+22);
     const auto end=zip.read({zip.size()-tail,tail});
     std::size_t record=std::string::npos;

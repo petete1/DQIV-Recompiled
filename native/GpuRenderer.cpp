@@ -383,6 +383,13 @@ std::vector<std::uint32_t> scale2x(const std::vector<std::uint32_t>& source,int 
     }
     return result;
 }
+void premultiplyPixels(std::vector<std::uint32_t>& pixels) {
+    for(auto& p:pixels) {
+        const auto a=p>>24;
+        auto channel=[&](unsigned shift){return (((p>>shift)&255)*a+127)/255<<shift;};
+        p=(a<<24)|channel(16)|channel(8)|channel(0);
+    }
+}
 // A texture's pixels as uploaded: upscaled (Scale2x passes up to `scale`)
 // and premultiplied.
 std::vector<std::uint32_t> texturePixels(const Texture& texture,int scale,int& width,int& height) {
@@ -390,11 +397,7 @@ std::vector<std::uint32_t> texturePixels(const Texture& texture,int scale,int& w
     for(int factor=1;factor<scale&&width*height<=256*256;factor*=2) {
         pixels=scale2x(pixels,width,height);width*=2;height*=2;
     }
-    for(auto& p:pixels) {
-        const auto a=p>>24;
-        auto channel=[&](unsigned shift){return (((p>>shift)&255)*a+127)/255<<shift;};
-        p=(a<<24)|channel(16)|channel(8)|channel(0);
-    }
+    premultiplyPixels(pixels);
     return pixels;
 }
 struct GpuVertex {float position[4],color[4],texture[4];std::uint32_t params[4];float clip[4],rect[4];};
@@ -430,6 +433,24 @@ GpuRenderer::GpuRenderer() {
     composeProgram_=link(fullscreenVertex,composeFragment);
     reduceProgram_=link(fullscreenVertex,reduceFragment);
     overlayProgram_=link(overlayVertex,overlayFragment);
+    sceneUniforms_={uniform(program_,"uTexture"),uniform(program_,"uControl"),uniform(program_,"uAlphaReference"),
+        uniform(program_,"uWBuffer"),uniform(program_,"uToon"),uniform(program_,"uPass")};
+    fogUniforms_={uniform(fogProgram_,"uColor"),uniform(fogProgram_,"uDepth"),uniform(fogProgram_,"uAttributes"),
+        uniform(fogProgram_,"uEnabled"),uniform(fogProgram_,"uAlphaOnly"),uniform(fogProgram_,"uFogColor"),
+        uniform(fogProgram_,"uFogTable"),uniform(fogProgram_,"uFogOffset"),uniform(fogProgram_,"uFogStep"),
+        uniform(fogProgram_,"uSplit"),uniform(fogProgram_,"uBand")};
+    composeUniforms_={
+        {uniform(composeProgram_,"uRecipe0"),uniform(composeProgram_,"uRecipe1"),uniform(composeProgram_,"uRecipe2"),uniform(composeProgram_,"uRecipe3")},
+        {uniform(composeProgram_,"uThree0"),uniform(composeProgram_,"uThree1")},
+        {uniform(composeProgram_,"uThreeRect0"),uniform(composeProgram_,"uThreeRect1")},
+        uniform(composeProgram_,"uSideColumns"),uniform(composeProgram_,"uHdAtlas"),
+        uniform(composeProgram_,"uCanvas"),uniform(composeProgram_,"uSides"),uniform(composeProgram_,"uPlaced"),
+        uniform(composeProgram_,"uTopScale"),uniform(composeProgram_,"uBand"),uniform(composeProgram_,"uInsetAlpha"),
+        uniform(composeProgram_,"uScreen0"),uniform(composeProgram_,"uScreen1"),uniform(composeProgram_,"uInset"),
+        uniform(composeProgram_,"uBackdrop3D"),uniform(composeProgram_,"uThreeScreenRow"),uniform(composeProgram_,"uScale")
+    };
+    reduceUniforms_={uniform(reduceProgram_,"uSource"),uniform(reduceProgram_,"uOrigin"),uniform(reduceProgram_,"uScale")};
+    overlayUniforms_={uniform(overlayProgram_,"uPicture"),uniform(overlayProgram_,"uRect")};
     gl::GenVertexArrays(1,&vertexArray_);gl::GenVertexArrays(1,&emptyArray_);gl::GenBuffers(1,&vertexBuffer_);
     gl::BindVertexArray(vertexArray_);gl::BindBuffer(GL_ARRAY_BUFFER,vertexBuffer_);
     for(unsigned i=0;i<3;++i) {
@@ -485,10 +506,10 @@ void GpuRenderer::drawOverlay(unsigned id,std::span<const std::uint32_t> pixels,
     }
     gl::BindFramebuffer(GL_FRAMEBUFFER,0);gl::Viewport(0,0,windowWidth,windowHeight);
     gl::UseProgram(overlayProgram_);gl::BindVertexArray(emptyArray_);
-    gl::Uniform1i(uniform(overlayProgram_,"uPicture"),0);
+    gl::Uniform1i(overlayUniforms_.picture,0);
     const int w=drawWidth<0?width:drawWidth,h=drawHeight<0?height:drawHeight;
     const float x0=2.f*x/windowWidth-1,x1=2.f*(x+w)/windowWidth-1,y0=1-2.f*(y+h)/windowHeight,y1=1-2.f*y/windowHeight;
-    gl::Uniform4f(uniform(overlayProgram_,"uRect"),x0,y0,x1,y1);
+    gl::Uniform4f(overlayUniforms_.rect,x0,y0,x1,y1);
     gl::Enable(GL_BLEND);gl::BlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
     gl::DrawArrays(GL_TRIANGLE_STRIP,0,4);
     gl::Disable(GL_BLEND);
@@ -902,14 +923,14 @@ void GpuRenderer::render3D(std::span<const GpuBatch> batches,const GxRasterState
     gl::ClearBufferfi(GL_DEPTH_STENCIL,0,float((unsigned(state.clearDepth)<<9)|511)/16777215.f,0);
     if(!vertices.empty()) {
         gl::UseProgram(program_);
-        gl::Uniform1i(uniform(program_,"uTexture"),0);
-        gl::Uniform1i(uniform(program_,"uControl"),int(options.displayControl));
-        gl::Uniform1f(uniform(program_,"uAlphaReference"),float(options.alphaTest&31));
-        gl::Uniform1i(uniform(program_,"uWBuffer"),options.wBuffer?1:0);
+        gl::Uniform1i(sceneUniforms_.texture,0);
+        gl::Uniform1i(sceneUniforms_.control,int(options.displayControl));
+        gl::Uniform1f(sceneUniforms_.alphaReference,float(options.alphaTest&31));
+        gl::Uniform1i(sceneUniforms_.wBuffer,options.wBuffer?1:0);
         float toon[96];
         for(unsigned i=0;i<32;++i)for(unsigned c=0;c<3;++c)toon[i*3+c]=six((state.toonTable[i]>>(5*c))&31);
-        gl::Uniform3fv(uniform(program_,"uToon"),32,toon);
-        const int passLocation=uniform(program_,"uPass");
+        gl::Uniform3fv(sceneUniforms_.toon,32,toon);
+        const int passLocation=sceneUniforms_.pass;
         gl::BindVertexArray(vertexArray_);gl::BindBuffer(GL_ARRAY_BUFFER,vertexBuffer_);
         gl::BufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(GpuVertex),vertices.data(),GL_STREAM_DRAW);
         gl::Enable(GL_DEPTH_TEST);gl::Enable(GL_STENCIL_TEST);gl::ActiveTexture(GL_TEXTURE0);
@@ -987,7 +1008,7 @@ void GpuRenderer::render3D(std::span<const GpuBatch> batches,const GxRasterState
     gl::ActiveTexture(GL_TEXTURE0);gl::BindTexture(GL_TEXTURE_2D,scene.color);
     gl::ActiveTexture(GL_TEXTURE1);gl::BindTexture(GL_TEXTURE_2D,scene.depth);
     gl::ActiveTexture(GL_TEXTURE2);gl::BindTexture(GL_TEXTURE_2D,scene.attributes);
-    gl::Uniform1i(uniform(fogProgram_,"uColor"),0);gl::Uniform1i(uniform(fogProgram_,"uDepth"),1);gl::Uniform1i(uniform(fogProgram_,"uAttributes"),2);
+    gl::Uniform1i(fogUniforms_.color,0);gl::Uniform1i(fogUniforms_.depth,1);gl::Uniform1i(fogUniforms_.attributes,2);
     int enabled[2],alphaOnly[2];float colors[8],table[64],offsets[2],steps[2];
     for(unsigned i=0;i<2;++i) {
         const auto& f=*fogs[i];const auto c=f.fogColor;
@@ -996,11 +1017,11 @@ void GpuRenderer::render3D(std::span<const GpuBatch> batches,const GxRasterState
         for(unsigned n=0;n<32;++n)table[i*32+n]=f.fogTable[n]==127?128.f:float(f.fogTable[n]&127);
         offsets[i]=float(f.fogOffset);steps[i]=float(0x400u>>std::min(15u,f.fogSlope));
     }
-    gl::Uniform1iv(uniform(fogProgram_,"uEnabled"),2,enabled);gl::Uniform1iv(uniform(fogProgram_,"uAlphaOnly"),2,alphaOnly);
-    gl::Uniform4fv(uniform(fogProgram_,"uFogColor"),2,colors);gl::Uniform1fv(uniform(fogProgram_,"uFogTable"),64,table);
-    gl::Uniform1fv(uniform(fogProgram_,"uFogOffset"),2,offsets);gl::Uniform1fv(uniform(fogProgram_,"uFogStep"),2,steps);
-    gl::Uniform1f(uniform(fogProgram_,"uSplit"),fog.split*float(fogged.height));
-    gl::Uniform1f(uniform(fogProgram_,"uBand"),fog.band*float(fogged.height));
+    gl::Uniform1iv(fogUniforms_.enabled,2,enabled);gl::Uniform1iv(fogUniforms_.alphaOnly,2,alphaOnly);
+    gl::Uniform4fv(fogUniforms_.fogColor,2,colors);gl::Uniform1fv(fogUniforms_.fogTable,64,table);
+    gl::Uniform1fv(fogUniforms_.fogOffset,2,offsets);gl::Uniform1fv(fogUniforms_.fogStep,2,steps);
+    gl::Uniform1f(fogUniforms_.split,fog.split*float(fogged.height));
+    gl::Uniform1f(fogUniforms_.band,fog.band*float(fogged.height));
     gl::DrawArrays(GL_TRIANGLE_STRIP,0,4);
     gl::ActiveTexture(GL_TEXTURE0);
     gpuCheckpoint("gpu-fog");
@@ -1012,10 +1033,10 @@ void GpuRenderer::readNative(std::vector<std::uint32_t>& pixels,bool immediate,c
     gl::UseProgram(reduceProgram_);gl::BindVertexArray(emptyArray_);
     const auto& fogged=fogged_[lastSlot_];
     gl::ActiveTexture(GL_TEXTURE0);gl::BindTexture(GL_TEXTURE_2D,threeColor(lastSlot_));
-    gl::Uniform1i(uniform(reduceProgram_,"uSource"),0);
+    gl::Uniform1i(reduceUniforms_.source,0);
     // Source rectangle in target fractions, y from the top (GL rows start at the bottom).
-    gl::Uniform2f(uniform(reduceProgram_,"uOrigin"),source[0]*fogged.width,(1-source[1]-source[3])*fogged.height);
-    gl::Uniform2f(uniform(reduceProgram_,"uScale"),source[2]*fogged.width/256.f,source[3]*fogged.height/192.f);
+    gl::Uniform2f(reduceUniforms_.origin,source[0]*fogged.width,(1-source[1]-source[3])*fogged.height);
+    gl::Uniform2f(reduceUniforms_.scale,source[2]*fogged.width/256.f,source[3]*fogged.height/192.f);
     gl::DrawArrays(GL_TRIANGLE_STRIP,0,4);
     std::vector<std::uint32_t> raw(256*192);
     gl::PixelStorei(GL_PACK_ALIGNMENT,4);
@@ -1063,11 +1084,7 @@ void GpuRenderer::present(const GpuLayout& layout,std::span<const std::uint32_t>
         // Scale2x twice (unless already full size), then premultiplied for filtering.
         auto pixels=upload.pixels.size()==std::size_t(hdCellSize*hdCellSize)?upload.pixels:
             scale2x(scale2x(upload.pixels,hdSourceSize,hdSourceSize),hdSourceSize*2,hdSourceSize*2);
-        for(auto& p:pixels) {
-            const unsigned a=p>>24;
-            auto channel=[&](unsigned shift){return (((p>>shift)&255)*a+127)/255;};
-            p=(a<<24)|(channel(16)<<16)|(channel(8)<<8)|channel(0);
-        }
+        premultiplyPixels(pixels);
         gl::BindTexture(GL_TEXTURE_2D,hdAtlas_);gl::PixelStorei(GL_UNPACK_ALIGNMENT,4);
         gl::TexSubImage2D(GL_TEXTURE_2D,0,(upload.cell%hdAtlasCells)*hdCellSize,(upload.cell/hdAtlasCells)*hdCellSize,
             hdCellSize,hdCellSize,GL_BGRA,GL_UNSIGNED_BYTE,pixels.data());
@@ -1108,34 +1125,33 @@ void GpuRenderer::present(const GpuLayout& layout,std::span<const std::uint32_t>
     gl::UseProgram(composeProgram_);gl::BindVertexArray(emptyArray_);
     for(unsigned plane=0;plane<3;++plane) {
         gl::ActiveTexture(GL_TEXTURE0+plane);gl::BindTexture(GL_TEXTURE_2D,recipeTextures_[plane]);
-        gl::Uniform1i(uniform(composeProgram_,("uRecipe"+std::to_string(plane)).c_str()),int(plane));
+        gl::Uniform1i(composeUniforms_.recipe[plane],int(plane));
     }
     for(unsigned slot=0;slot<2;++slot) {
         const auto& rect=layout.threeRects[slot];
         const bool used=fogged_[slot].framebuffer&&rect[2]>0&&rect[3]>0;
         gl::ActiveTexture(GL_TEXTURE3+slot);gl::BindTexture(GL_TEXTURE_2D,fogged_[slot].framebuffer?threeColor(slot):0);
-        const auto suffix=std::to_string(slot);
-        gl::Uniform1i(uniform(composeProgram_,("uThree"+suffix).c_str()),int(3+slot));
-        gl::Uniform4f(uniform(composeProgram_,("uThreeRect"+suffix).c_str()),rect[0],rect[1],used?rect[2]:0.f,used?rect[3]:0.f);
+        gl::Uniform1i(composeUniforms_.three[slot],int(3+slot));
+        gl::Uniform4f(composeUniforms_.threeRect[slot],rect[0],rect[1],used?rect[2]:0.f,used?rect[3]:0.f);
     }
     gl::ActiveTexture(GL_TEXTURE5);gl::BindTexture(GL_TEXTURE_2D,sideColumns_);
-    gl::Uniform1i(uniform(composeProgram_,"uSideColumns"),5);
+    gl::Uniform1i(composeUniforms_.sideColumns,5);
     gl::ActiveTexture(GL_TEXTURE6);gl::BindTexture(GL_TEXTURE_2D,recipeTextures_[3]);
-    gl::Uniform1i(uniform(composeProgram_,"uRecipe3"),6);
+    gl::Uniform1i(composeUniforms_.recipe[3],6);
     gl::ActiveTexture(GL_TEXTURE7);gl::BindTexture(GL_TEXTURE_2D,hdAtlas_);
-    gl::Uniform1i(uniform(composeProgram_,"uHdAtlas"),7);
-    gl::Uniform2f(uniform(composeProgram_,"uCanvas"),layout.canvasWidth,layout.canvasHeight);
-    gl::Uniform1i(uniform(composeProgram_,"uSides"),layout.sides&&fogged_[0].framebuffer?1:0);
-    gl::Uniform1i(uniform(composeProgram_,"uPlaced"),layout.placed?1:0);
-    gl::Uniform1f(uniform(composeProgram_,"uTopScale"),layout.topScale);
-    gl::Uniform1i(uniform(composeProgram_,"uBand"),layout.band?1:0);
-    gl::Uniform1f(uniform(composeProgram_,"uInsetAlpha"),layout.insetAlpha);
-    gl::Uniform4f(uniform(composeProgram_,"uScreen0"),layout.screens[0][0],layout.screens[0][1],layout.screens[0][2],layout.screens[0][3]);
-    gl::Uniform4f(uniform(composeProgram_,"uScreen1"),layout.screens[1][0],layout.screens[1][1],layout.screens[1][2],layout.screens[1][3]);
-    gl::Uniform4f(uniform(composeProgram_,"uInset"),layout.inset[0],layout.inset[1],fogged_[1].framebuffer?layout.inset[2]:0.f,layout.inset[3]);
-    gl::Uniform1i(uniform(composeProgram_,"uBackdrop3D"),layout.backdrop3D&&fogged_[0].framebuffer?1:0);
-    gl::Uniform1i(uniform(composeProgram_,"uThreeScreenRow"),layout.threeScreenBottom?288:96);
-    gl::Uniform1f(uniform(composeProgram_,"uScale"),float(w)/layout.canvasWidth);
+    gl::Uniform1i(composeUniforms_.hdAtlas,7);
+    gl::Uniform2f(composeUniforms_.canvas,layout.canvasWidth,layout.canvasHeight);
+    gl::Uniform1i(composeUniforms_.sides,layout.sides&&fogged_[0].framebuffer?1:0);
+    gl::Uniform1i(composeUniforms_.placed,layout.placed?1:0);
+    gl::Uniform1f(composeUniforms_.topScale,layout.topScale);
+    gl::Uniform1i(composeUniforms_.band,layout.band?1:0);
+    gl::Uniform1f(composeUniforms_.insetAlpha,layout.insetAlpha);
+    gl::Uniform4f(composeUniforms_.screen0,layout.screens[0][0],layout.screens[0][1],layout.screens[0][2],layout.screens[0][3]);
+    gl::Uniform4f(composeUniforms_.screen1,layout.screens[1][0],layout.screens[1][1],layout.screens[1][2],layout.screens[1][3]);
+    gl::Uniform4f(composeUniforms_.inset,layout.inset[0],layout.inset[1],fogged_[1].framebuffer?layout.inset[2]:0.f,layout.inset[3]);
+    gl::Uniform1i(composeUniforms_.backdrop3D,layout.backdrop3D&&fogged_[0].framebuffer?1:0);
+    gl::Uniform1i(composeUniforms_.threeScreenRow,layout.threeScreenBottom?288:96);
+    gl::Uniform1f(composeUniforms_.scale,float(w)/layout.canvasWidth);
     gpuCheckpoint("gpu-upload");
     gl::DrawArrays(GL_TRIANGLE_STRIP,0,4);
     gl::ActiveTexture(GL_TEXTURE0);

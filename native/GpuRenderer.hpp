@@ -140,6 +140,15 @@ private:
     struct Upgrade {std::uint64_t key;Texture texture;std::uint64_t hash;};
     std::vector<Upgrade> upgrades_;
     unsigned program_=0,fogProgram_=0,composeProgram_=0,reduceProgram_=0,overlayProgram_=0;
+    struct SceneUniforms {int texture=-1,control=-1,alphaReference=-1,wBuffer=-1,toon=-1,pass=-1;} sceneUniforms_;
+    struct FogUniforms {int color=-1,depth=-1,attributes=-1,enabled=-1,alphaOnly=-1,fogColor=-1,fogTable=-1,fogOffset=-1,fogStep=-1,split=-1,band=-1;} fogUniforms_;
+    struct ComposeUniforms {
+        int recipe[4]{-1,-1,-1,-1},three[2]{-1,-1},threeRect[2]{-1,-1};
+        int sideColumns=-1,hdAtlas=-1,canvas=-1,sides=-1,placed=-1,topScale=-1,band=-1,insetAlpha=-1;
+        int screen0=-1,screen1=-1,inset=-1,backdrop3D=-1,threeScreenRow=-1,scale=-1;
+    } composeUniforms_;
+    struct ReduceUniforms {int source=-1,origin=-1,scale=-1;} reduceUniforms_;
+    struct OverlayUniforms {int picture=-1,rect=-1;} overlayUniforms_;
     struct OverlayPicture {unsigned name=0;int width=0,height=0;};
     std::unordered_map<unsigned,OverlayPicture> overlays_;
     unsigned vertexArray_=0,vertexBuffer_=0,emptyArray_=0;
