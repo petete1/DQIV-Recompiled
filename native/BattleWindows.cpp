@@ -426,6 +426,27 @@ void drawFace(std::vector<std::uint32_t>& out,int width,int height,const BattleM
         under=mix(24)|mix(16)|mix(8)|mix(0);
     }
 }
+// A list's divider and optional ◀ page/pages ▶ pager at the right of the header.
+void drawHeaderPager(std::vector<std::uint32_t>& out,int width,int height,const Box& box,int y,int pages,
+    const BattleText& pageText,const std::array<std::uint32_t,16>& palette) {
+    rule(out,width,box.x+pad-2,y+row+1,box.w-2*pad+4);
+    if(pages<=1)return;
+    int x=box.x+box.w-pad-pageText.width-18;
+    triangle(out,width,x,y+(row-9)/2,false);x+=9;
+    blit(out,width,height,pageText,x,y+(row-pageText.height)/2,pageText.width,palette,false);
+    triangle(out,width,x+pageText.width+4,y+(row-9)/2,true);
+}
+void drawHelpLines(std::vector<std::uint32_t>& out,int width,int height,const Box& box,int y0,int bottom,
+    const std::vector<BattleText>& help,const std::array<std::uint32_t,16>& palette) {
+    const auto lines=wrapBattleWords(help,box.w,helpSpace);
+    for(std::size_t l=0;l<lines.size();++l) {
+        const int y=y0+int(l)*helpRow;
+        if(y+helpRow>bottom)break;
+        const int end=l+1<lines.size()?lines[l+1]:int(help.size());
+        for(int i=lines[l],x=box.x;i<end;x+=help[std::size_t(i)].width+helpSpace,++i)
+            blit(out,width,height,help[std::size_t(i)],x,y,box.x+box.w-x,palette,false);
+    }
+}
 template<class Pointer,class Entries>
 void composeItems(std::vector<std::uint32_t>& out,int width,int height,const BattleMenuState& state,const Plan& p,
     Pointer& pointer,Entries& entries) {
@@ -443,13 +464,7 @@ void composeItems(std::vector<std::uint32_t>& out,int width,int height,const Bat
         const auto& w=p.windows[1];const int y=w.y+pad;
         const int pagerWidth=state.pages>1?state.pageText.width+22:0;
         blit(out,width,height,state.title,w.x+pad,y+(row-state.title.height)/2,w.w-2*pad-pagerWidth,state.palette,false);
-        rule(out,width,w.x+pad-2,y+row+1,w.w-2*pad+4);
-        if(state.pages>1) {
-            int x=w.x+w.w-pad-state.pageText.width-18;
-            triangle(out,width,x,y+(row-9)/2,false);x+=9;
-            blit(out,width,height,state.pageText,x,y+(row-state.pageText.height)/2,state.pageText.width,state.palette,false);
-            triangle(out,width,x+state.pageText.width+4,y+(row-9)/2,true);
-        }
+        drawHeaderPager(out,width,height,w,y,state.pages,state.pageText,state.palette);
     }
     for(std::size_t i=0;i<whose.size()&&i<p.whoseRows.size();++i) {
         const auto& e=whose[i];const auto& b=p.whoseRows[i];
@@ -469,13 +484,7 @@ void composeItems(std::vector<std::uint32_t>& out,int width,int height,const Bat
     const int pages=listFocus?state.pages:items.list.pages;
     const auto& box=p.windows[2];
     blit(out,width,height,title,box.x+pad,p.headerY+(row-title.height)/2,box.w-2*pad-(pages>1?pageText.width+22:0),state.palette,false);
-    rule(out,width,box.x+pad-2,p.headerY+row+1,box.w-2*pad+4);
-    if(pages>1) {
-        int x=box.x+box.w-pad-pageText.width-18;
-        triangle(out,width,x,p.headerY+(row-9)/2,false);x+=9;
-        blit(out,width,height,pageText,x,p.headerY+(row-pageText.height)/2,pageText.width,state.palette,false);
-        triangle(out,width,x+pageText.width+4,p.headerY+(row-9)/2,true);
-    }
+    drawHeaderPager(out,width,height,box,p.headerY,pages,pageText,state.palette);
     for(std::size_t i=0;i<list.size()&&i<p.listRows.size();++i) {
         const auto& e=list[i];const auto& b=p.listRows[i];
         const int x=b.x+cursorWidth;
@@ -523,14 +532,7 @@ void composeItems(std::vector<std::uint32_t>& out,int width,int height,const Bat
             bottom-=row;
             blit(out,width,height,items.count,d.x+d.w-pad-items.count.width,bottom+(row-items.count.height)/2,items.count.width,state.palette,false);
         }
-        const auto lines=wrapBattleWords(state.help,text.w,helpSpace);
-        for(std::size_t l=0;l<lines.size();++l) {
-            const int y=text.y+int(l)*helpRow;
-            if(y+helpRow>bottom)break;
-            const int end=l+1<lines.size()?lines[l+1]:int(state.help.size());
-            for(int i=lines[l],x=text.x;i<end;x+=state.help[std::size_t(i)].width+helpSpace,++i)
-                blit(out,width,height,state.help[std::size_t(i)],x,y,text.x+text.w-x,state.palette,false);
-        }
+        drawHelpLines(out,width,height,text,text.y,bottom,state.help,state.palette);
     }
     // Attributes: label / value rows, under the header when there is one.
     if(items.icon.empty()&&!items.rows.empty()&&p.windows.size()>3) {
@@ -652,28 +654,11 @@ std::vector<std::uint32_t> composeBattleMenu(const BattleMenuState& state,const 
     if(p.footerY>=0&&state.footer.width>0)
         blit(out,width,height,state.footer,list.x+pad+cursorWidth,p.footerY+dy+(row-state.footer.height)/2,
             list.w-2*pad-cursorWidth,state.palette,false);
-    if(p.headerY>=0) {
-        const int y=p.headerY+dy;
-        rule(out,width,list.x+pad-2,y+row+1,list.w-2*pad+4);
-        if(state.pages>1) {
-            // ◀ 1/3 ▶ at the right of the header.
-            int x=list.x+list.w-pad-state.pageText.width-18;
-            triangle(out,width,x,y+(row-9)/2,false);x+=9;
-            blit(out,width,height,state.pageText,x,y+(row-state.pageText.height)/2,state.pageText.width,state.palette,false);
-            triangle(out,width,x+state.pageText.width+4,y+(row-9)/2,true);
-        }
-    }
+    if(p.headerY>=0) drawHeaderPager(out,width,height,list,p.headerY+dy,state.pages,state.pageText,state.palette);
     if(p.described) {
         const auto& box=p.help;const int y0=box.y+dy;
         const int costHeight=state.cost.width>0?row+4:0,textBottom=y0+box.h-costHeight;
-        const auto lines=wrapBattleWords(state.help,box.w,helpSpace);
-        for(std::size_t l=0;l<lines.size();++l) {
-            const int y=y0+int(l)*helpRow;
-            if(y+helpRow>textBottom)break;
-            const int end=l+1<lines.size()?lines[l+1]:int(state.help.size());
-            for(int i=lines[l],x=box.x;i<end;x+=state.help[std::size_t(i)].width+helpSpace,++i)
-                blit(out,width,height,state.help[std::size_t(i)],x,y,box.x+box.w-x,state.palette,false);
-        }
+        drawHelpLines(out,width,height,box,y0,textBottom,state.help,state.palette);
         if(costHeight) {
             const int y=y0+box.h-row;
             rule(out,width,box.x-2,y-3,box.w+4);

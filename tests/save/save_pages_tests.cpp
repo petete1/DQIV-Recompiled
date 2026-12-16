@@ -1,5 +1,8 @@
 // Save pages: two 64 KiB images, routed by offset (build target dqiv_save_tests).
 #include "SavePages.hpp"
+#include "GameInstall.hpp"
+#include "GameServices.hpp"
+#include "main/dss/UnkMemory.hpp"
 #include <array>
 #include <ctime>
 #include <cstdint>
@@ -180,6 +183,27 @@ void saveTimeTextFormats() {
     const auto text=pc::saveTimeText(1794348781);  // 2026-11-10, some hour of the local day
     check(text.size()==16&&text.rfind("2026-11-",0)==0&&text[10]==' '&&text[13]==':',"YYYY-MM-DD HH:MM");
 }
+void rejectsTinyObbArchive() {
+    const auto d=freshDirectory("tinyobb");
+    writeFile(d/"tiny.obb",2,0x50);
+    bool threw=false;
+    try {(void)pc::mobileSoundRanges(d/"tiny.obb");} catch(const std::runtime_error&) {threw=true;}
+    check(threw,"a tiny .obb file is rejected cleanly without out-of-bounds read");
+}
+void gameAllocationLookup() {
+    pc::Assets assets;
+    pc::GameServices services(assets);
+    auto* block=static_cast<std::uint8_t*>(dssAlloc(&g_appHeap,128,16));
+    const auto whole=pc::gameAllocation(block);
+    const auto interior=pc::gameAllocation(block+32);
+    check(whole.data()==block&&whole.size()==128,"gameAllocation finds base allocation");
+    check(interior.data()==block+32&&interior.size()==96,"gameAllocation finds interior slice");
+    check(pc::gameBytesAfter(block+128)==0,"end pointer is outside allocation");
+    bool threw=false;
+    try {(void)pc::gameAllocation(block+128);} catch(const std::runtime_error&) {threw=true;}
+    check(threw,"out-of-range pointer throws");
+    dssFree(&g_appHeap,block);
+}
 }
 
 int main() {
@@ -198,6 +222,8 @@ int main() {
     headerWriteStampsNothing();
     stampsBothBanksOfASplitWrite();
     saveTimeTextFormats();
+    rejectsTinyObbArchive();
+    gameAllocationLookup();
     std::cout<<(failures?"save pages: FAILED ":"save pages: all passed ")<<failures<<'\n';
     return failures?1:0;
 }

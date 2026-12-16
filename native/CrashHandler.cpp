@@ -118,12 +118,10 @@ extern "C" __declspec(allocate(".CRT$XIB")) int (__cdecl* const pcCrashHandlerIn
 #endif
 
 #ifndef _WIN32
-#include "Settings.hpp"
-#include "ErrorWindow.hpp"
-#include <string>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <stdexcept>
 #include <execinfo.h>
@@ -133,12 +131,37 @@ extern "C" __declspec(allocate(".CRT$XIB")) int (__cdecl* const pcCrashHandlerIn
 #include <ucontext.h>
 #include <unistd.h>
 namespace {
+void writeAll(int fd,const char* text,std::size_t length) {
+    while(length>0) {
+        const auto n=::write(fd,text,length);
+        if(n<=0)break;
+        text+=n;length-=std::size_t(n);
+    }
+}
+void writeLiteral(int fd,const char* text) {writeAll(fd,text,std::strlen(text));}
+void writeHex(int fd,std::uintptr_t value) {
+    char buf[2+sizeof(std::uintptr_t)*2];
+    buf[0]='0';buf[1]='x';
+    for(int i=int(sizeof(std::uintptr_t)*2)-1;i>=0;--i) {
+        const unsigned digit=unsigned(value&0xfu);
+        buf[2+i]=char(digit<10?'0'+digit:'a'+digit-10);
+        value>>=4;
+    }
+    writeAll(fd,buf,sizeof buf);
+}
+void writeInt(int fd,int value) {
+    char buf[16];
+    int i=sizeof buf;
+    unsigned v=value<0?unsigned(-value):unsigned(value);
+    do {buf[--i]=char('0'+(v%10));v/=10;} while(v);
+    if(value<0)buf[--i]='-';
+    writeAll(fd,buf+i,std::size_t(sizeof buf-i));
+}
 void trace(void* pc=nullptr) {
     void* frames[48];
     int count=backtrace(frames,48);
-    if(pc) {std::fprintf(stderr,"  at %p\n",pc);}
-    std::fflush(stderr);
-    backtrace_symbols_fd(frames,count,fileno(stderr));
+    if(pc) {writeLiteral(STDERR_FILENO,"  at ");writeHex(STDERR_FILENO,reinterpret_cast<std::uintptr_t>(pc));writeLiteral(STDERR_FILENO,"\n");}
+    backtrace_symbols_fd(frames,count,STDERR_FILENO);
 }
 // The DS divides in software: x / 0 gives x and x % 0 gives 0 (the
 // runtime's _s32_div_f/_u32_div_f), and the game relies on it (a colour fade
@@ -181,11 +204,6 @@ bool divideLikeTheDs(greg_t* registers) {
     registers[programCounter]+=length;
     return true;
 }
-void showFatalError() {
-    const int language=pc::gameSettings().language;
-    const auto message=std::string(pc::errorText(pc::ErrorText::closing,language))+"\n"+pc::errorText(pc::ErrorText::crashDetails,language);
-    pc::showErrorBox(message);
-}
 void onFault(int signal,siginfo_t* info,void* context) {
     auto* registers=static_cast<ucontext_t*>(context)->uc_mcontext.gregs;
     // Division by zero; INT_MIN / -1 traps the same way and ends as the DS's.
@@ -196,16 +214,20 @@ void onFault(int signal,siginfo_t* info,void* context) {
             if(slot==where)break;
             if(!slot) {
                 slot=where;
-                std::fprintf(stderr,"Division by zero at %p finished as on the DS\n",where);
+                writeLiteral(STDERR_FILENO,"Division by zero at ");
+                writeHex(STDERR_FILENO,reinterpret_cast<std::uintptr_t>(where));
+                writeLiteral(STDERR_FILENO," finished as on the DS\n");
                 trace(where);
                 break;
             }
         }
         return;
     }
-    std::fprintf(stderr,"Native signal %d at %p, address %p\n",signal,reinterpret_cast<void*>(registers[programCounter]),info->si_addr);
+    writeLiteral(STDERR_FILENO,"Native signal ");writeInt(STDERR_FILENO,signal);
+    writeLiteral(STDERR_FILENO," at ");writeHex(STDERR_FILENO,std::uintptr_t(registers[programCounter]));
+    writeLiteral(STDERR_FILENO,", address ");writeHex(STDERR_FILENO,reinterpret_cast<std::uintptr_t>(info->si_addr));
+    writeLiteral(STDERR_FILENO,"\n");
     trace(reinterpret_cast<void*>(registers[programCounter]));
-    showFatalError();
     _exit(4);
 }
 // The DS keeps read-only data in RAM and the game writes to some of it
@@ -227,6 +249,8 @@ void makeConstantDataWritable() {
 // Before every other initializer, as Windows' .CRT$XIB.
 __attribute__((constructor(101))) void installCrashHandler() {
     makeConstantDataWritable();
+    // Preload libgcc_s unwinder before any signal arrives so backtrace() avoids lazy dlopen.
+    void* warmup[1];(void)backtrace(warmup,1);
     // Faults are reported even when the stack has overflowed.
     static char alternate[64*1024];
     stack_t stack{};stack.ss_sp=alternate;stack.ss_size=sizeof alternate;

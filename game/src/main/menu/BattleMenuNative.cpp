@@ -479,6 +479,8 @@ void endBattleMenu()
     state = s_building;
     state.revision = revision;
     s_lastKeys = s_keys;
+    if (s_texts.size() > 2048) s_texts.clear();
+    if (s_numbers.size() > 1024) s_numbers.clear();
 }
 
 

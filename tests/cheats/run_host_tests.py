@@ -83,10 +83,26 @@ def check_production_sources(game_root):
           "with upstream game headers (no host fixtures).", flush=True)
 
 
+def sanitizers_available(cxx):
+    probe = subprocess.run(
+        [cxx, "-x", "c++", "-fsanitize=address,undefined", "-", "-o", "/dev/null"],
+        input="int main() { return 0; }\n",
+        text=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=15,
+    )
+    return probe.returncode == 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game-root", type=Path,
                         help="Full upstream 1.5 source tree for production-header checks")
+    parser.add_argument("--no-sanitizers", action="store_true",
+                        help="Build and run without ASan/UBSan")
+    parser.add_argument("--require-sanitizers", action="store_true",
+                        help="Fail if ASan/UBSan runtime is unavailable")
     args = parser.parse_args()
     check_build_sources()
     if args.game_root:
@@ -127,10 +143,16 @@ def main():
         hooks.write_text('#include "HostGame.hpp"\n#include "Settings.hpp"\n' +
                          "\n\n".join(function(path, marker) for path, marker in methods))
         binary = temp / "cheats_tests"
+        cxx = os.environ.get("CXX", "g++")
+        use_sanitizers = not args.no_sanitizers
+        if use_sanitizers and not args.require_sanitizers and not sanitizers_available(cxx):
+            print("WARNING: ASan/UBSan runtime unavailable; running host tests without sanitizers.", flush=True)
+            use_sanitizers = False
+        sanitizer_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if use_sanitizers else []
         command = [
-            os.environ.get("CXX", "g++"), "-std=c++20", "-DDQIV_NATIVE=1",
-            "-fpermissive", "-g", "-fsanitize=address,undefined",
-            "-fno-omit-frame-pointer", f"-I{stubs}", f"-I{HERE}",
+            cxx, "-std=c++20", "-DDQIV_NATIVE=1",
+            "-fpermissive", "-g", *sanitizer_flags,
+            f"-I{stubs}", f"-I{HERE}",
             f"-I{ROOT / 'native'}", f"-I{ROOT / 'game/include'}",
             str(HERE / "host_tests.cpp"), str(ROOT / "native/Cheats.cpp"),
             str(ROOT / "native/Settings.cpp"),

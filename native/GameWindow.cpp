@@ -286,10 +286,29 @@ bool GameWindow::poll() {
     setButtons(buttons);return running_;
 }
 static int gapPixels(int scale) {return 4*scale;}
+namespace {
+void hashBytes(std::uint64_t& h,const void* data,std::size_t bytes) {
+    const auto* p=static_cast<const std::uint8_t*>(data);
+    for(std::size_t i=0;i<bytes;++i) {h^=p[i];h*=1099511628211ull;}
+}
+template<class T>
+void hashValue(std::uint64_t& h,const T& value) {hashBytes(h,&value,sizeof(value));}
+void hashText(std::uint64_t& h,const BattleText& text) {
+    hashValue(h,text.width);hashValue(h,text.height);
+    if(!text.ink.empty())hashBytes(h,text.ink.data(),text.ink.size());
+}
+}
 void GameWindow::drawBattleWindows(int width,int height) {
     const auto& state=battleMenuState();
-    if(!classicBattleMenusOn(gameSettings())) {rememberBattleLayout({});return;}
-    // The party panel, whenever the battle shows its status (small: drawn anew each time).
+    if(!classicBattleMenusOn(gameSettings())) {
+        rememberBattleLayout({});
+        cardTime_=0;cardSlides_.fill(0.f);cardBacks_.fill(0.f);
+        partyValid_=messageValid_=goldValid_=false;plateValid_.fill(false);
+        return;
+    }
+    const int blinkFrame=int(SDL_GetTicks()*60/1000);
+    const bool blink=blinkFrame%30<20;
+    // The party panel, whenever the battle shows its status.
     const auto party=layoutBattleParty(state,width,height);
     if(party.picture.w>0) {
         // The active member's card slides out (and back) over about an eighth of a second;
@@ -303,10 +322,24 @@ void GameWindow::drawBattleWindows(int width,int height) {
             toward(cardSlides_[i],shown&&state.party[i].active?1.f:0.f,step);
             toward(cardBacks_[i],shown&&state.party[i].ready?1.f:0.f,step/2);
         }
-        const auto pixels=composeBattleParty(state,party,cardSlides_,cardBacks_);
+        std::uint64_t sig=14695981039346656037ull;
+        hashValue(sig,party.picture.w);hashValue(sig,party.picture.h);hashValue(sig,party.scale);
+        hashValue(sig,state.palette);hashValue(sig,state.portraitPalette);
+        hashValue(sig,cardSlides_);hashValue(sig,cardBacks_);
+        for(const auto& r:state.party) {
+            hashText(sig,r.name);hashText(sig,r.label);hashText(sig,r.level);
+            hashText(sig,r.hp);hashText(sig,r.mp);hashText(sig,r.hpLabel);hashText(sig,r.mpLabel);
+            if(!r.portrait.empty())hashBytes(sig,r.portrait.data(),r.portrait.size());
+            hashValue(sig,r.hpValue);hashValue(sig,r.hpMax);hashValue(sig,r.mpValue);hashValue(sig,r.mpMax);
+            hashValue(sig,r.colour);hashValue(sig,r.active);hashValue(sig,r.ready);
+        }
+        const bool changed=!partyValid_||sig!=partySignature_;
+        if(changed) {partyPicture_=composeBattleParty(state,party,cardSlides_,cardBacks_);partySignature_=sig;partyValid_=true;}
         const int s=party.scale;
-        gpu_->drawOverlay(overlayBattleParty,pixels,party.picture.w/s,party.picture.h/s,true,
+        gpu_->drawOverlay(overlayBattleParty,partyPicture_,party.picture.w/s,party.picture.h/s,changed,
             party.picture.x,party.picture.y,width,height,party.picture.w,party.picture.h);
+    } else {
+        cardTime_=0;cardSlides_.fill(0.f);cardBacks_.fill(0.f);partyValid_=false;
     }
     // The monster name plates, where the battle places them over the scene (its DS pixel size).
     if(!state.plates.empty()) {
@@ -314,50 +347,67 @@ void GameWindow::drawBattleWindows(int width,int height) {
         const float k=canvasHeight/layout_.canvasHeight;
         const float originX=(width-canvasWidth)/2+(layout_.canvasWidth-256)/2*k,originY=(height-canvasHeight)/2+192*k;
         for(std::size_t i=0;i<state.plates.size()&&i<4;++i) {
-            int w=0,h=0;
-            const auto pixels=composeBattlePlate(state.plates[i],state,w,h);
-            gpu_->drawOverlay(overlayBattlePlate0+unsigned(i),pixels,w,h,true,int(std::lround(originX+state.plates[i].x*k)),
-                int(std::lround(originY+state.plates[i].y*k)),width,height,int(std::lround(w*k)),int(std::lround(h*k)));
+            const auto& plate=state.plates[i];
+            std::uint64_t sig=14695981039346656037ull;
+            hashText(sig,plate.text);hashValue(sig,plate.width);hashValue(sig,plate.tone);hashValue(sig,plate.dim);
+            hashValue(sig,plate.palette[1]?plate.palette:state.palette);
+            const bool changed=!plateValid_[i]||sig!=plateSignatures_[i];
+            int w=plate.width>0?plate.width:plate.text.width+8,h=16;
+            if(changed) {
+                platePictures_[i]=composeBattlePlate(plate,state,w,h);
+                plateSignatures_[i]=sig;plateValid_[i]=true;
+            }
+            gpu_->drawOverlay(overlayBattlePlate0+unsigned(i),platePictures_[i],w,h,changed,int(std::lround(originX+plate.x*k)),
+                int(std::lround(originY+plate.y*k)),width,height,int(std::lround(w*k)),int(std::lround(h*k)));
         }
-    }
+        for(std::size_t i=state.plates.size();i<4;++i)plateValid_[i]=false;
+    } else plateValid_.fill(false);
+    const bool hasMenu=state.kind!=BattleMenuKind::none;
+    const auto menuLayout=hasMenu?layoutBattleMenu(state,width,height):BattleMenuLayout{};
     // The message window, above the command panel when both show.
     auto drawMessage=[&] {
         auto message=layoutBattleMessage(state,width,height);
-        if(message.picture.w<=0)return;
-        if(state.kind!=BattleMenuKind::none&&!state.field) {
-            const auto menu=layoutBattleMenu(state,width,height);
-            if(!menu.windows.empty())message.picture.y=std::min(message.picture.y,menu.picture.y-message.picture.h-gapPixels(message.scale));
-        }
-        const auto pixels=composeBattleMessage(state,message,int(SDL_GetTicks()*60/1000));
+        if(message.picture.w<=0) {messageValid_=false;return;}
+        if(hasMenu&&!state.field&&!menuLayout.windows.empty())
+            message.picture.y=std::min(message.picture.y,menuLayout.picture.y-message.picture.h-gapPixels(message.scale));
+        std::uint64_t sig=14695981039346656037ull;
+        hashValue(sig,message.picture.w);hashValue(sig,message.picture.h);hashValue(sig,message.scale);
+        hashValue(sig,state.palette);hashValue(sig,state.message.waiting?blink:true);
+        hashText(sig,state.message.name);hashValue(sig,state.message.height);
+        for(const auto& line:state.message.lines) {hashText(sig,line.text);hashValue(sig,line.y);}
+        const bool changed=!messageValid_||sig!=messageSignature_;
+        if(changed) {messagePicture_=composeBattleMessage(state,message,blinkFrame);messageSignature_=sig;messageValid_=true;}
         const int s=message.scale;
-        gpu_->drawOverlay(overlayBattleMessage,pixels,message.picture.w/s,message.picture.h/s,true,
+        gpu_->drawOverlay(overlayBattleMessage,messagePicture_,message.picture.w/s,message.picture.h/s,changed,
             message.picture.x,message.picture.y,width,height,message.picture.w,message.picture.h);
     };
     // Over the Items window and the save list (the priest's question under it).
     const bool messageOver=state.items.shown||state.launch.shown;
     if(!messageOver)drawMessage();
-    if(state.kind==BattleMenuKind::none) {rememberBattleLayout({});return;}
+    if(!hasMenu) {rememberBattleLayout({});goldValid_=false;return;}
     // The field menu's gold, at the top right.
     const auto gold=layoutBattleGold(state,width,height);
     if(gold.picture.w>0) {
+        std::uint64_t sig=14695981039346656037ull;
+        hashValue(sig,gold.picture.w);hashValue(sig,gold.picture.h);hashValue(sig,gold.scale);
+        hashValue(sig,state.palette);hashText(sig,state.gold);hashText(sig,state.goldUnit);
+        const bool changed=!goldValid_||sig!=goldSignature_;
+        if(changed) {goldPicture_=composeBattleGold(state,gold);goldSignature_=sig;goldValid_=true;}
         const int s=gold.scale;
-        gpu_->drawOverlay(overlayBattleGold,composeBattleGold(state,gold),gold.picture.w/s,gold.picture.h/s,true,
+        gpu_->drawOverlay(overlayBattleGold,goldPicture_,gold.picture.w/s,gold.picture.h/s,changed,
             gold.picture.x,gold.picture.y,width,height,gold.picture.w,gold.picture.h);
-    }
-    const auto layout=layoutBattleMenu(state,width,height);
-    rememberBattleLayout(layout);
-    if(layout.windows.empty()) {if(messageOver)drawMessage();return;}
+    } else goldValid_=false;
+    rememberBattleLayout(menuLayout);
+    if(menuLayout.windows.empty()) {if(messageOver)drawMessage();return;}
     // The cursor blinks at the game's 60 frames per second: on 20, off 10.
-    const int blinkFrame=int(SDL_GetTicks()*60/1000);
-    const bool blink=blinkFrame%30<20;
     const bool changed=battlePicture_.empty()||state.revision!=battleRevision_||width!=battleWidth_||height!=battleHeight_||blink!=battleBlink_;
     if(changed) {
-        battlePicture_=composeBattleMenu(state,layout,blinkFrame);
+        battlePicture_=composeBattleMenu(state,menuLayout,blinkFrame);
         battleRevision_=state.revision;battleWidth_=width;battleHeight_=height;battleBlink_=blink;
     }
-    const int s=layout.scale;
-    gpu_->drawOverlay(overlayBattle,battlePicture_,layout.picture.w/s,layout.picture.h/s,changed,
-        layout.picture.x,layout.picture.y,width,height,layout.picture.w,layout.picture.h);
+    const int s=menuLayout.scale;
+    gpu_->drawOverlay(overlayBattle,battlePicture_,menuLayout.picture.w/s,menuLayout.picture.h/s,changed,
+        menuLayout.picture.x,menuLayout.picture.y,width,height,menuLayout.picture.w,menuLayout.picture.h);
     if(messageOver)drawMessage();
 }
 void GameWindow::drawOverlayMenus(int width,int height) {

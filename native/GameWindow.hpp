@@ -69,8 +69,13 @@ private:
     void drawInterface(int width,int height);
     // Classic battle menus: the game's battle menu as windows along the bottom.
     void drawBattleWindows(int width,int height);
-    std::vector<std::uint32_t> battlePicture_;
+    std::vector<std::uint32_t> battlePicture_,partyPicture_,messagePicture_,goldPicture_;
+    std::array<std::vector<std::uint32_t>,4> platePictures_;
     std::uint32_t battleRevision_=0;int battleWidth_=0,battleHeight_=0;bool battleBlink_=false;
+    std::uint64_t partySignature_=0,messageSignature_=0,goldSignature_=0;
+    std::array<std::uint64_t,4> plateSignatures_{};
+    bool partyValid_=false,messageValid_=false,goldValid_=false;
+    std::array<bool,4> plateValid_{};
     std::uint32_t mouseButtons_=0; // the mouse buttons down at the last poll (SDL_MouseButtonFlags)
     BattleMouse battleMouse_; // clicks on the battle windows, as A and B
     std::array<float,4> cardSlides_{}; std::uint64_t cardTime_=0; // the party cards' slide (0 in place, 1 out)

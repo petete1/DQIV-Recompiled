@@ -84,9 +84,14 @@ bool SavePages::tagResume(ResumeSlot slot,int page) {
 std::string saveTimeText(std::int64_t seconds) {
     if(seconds<946684800||seconds>=7258118400) return {};
     const std::time_t t=std::time_t(seconds);
-    const std::tm* local=std::localtime(&t);
+    std::tm local{};
+#ifdef _WIN32
+    if(localtime_s(&local,&t)!=0) return {};
+#else
+    if(!localtime_r(&t,&local)) return {};
+#endif
     char text[32];
-    if(!local||!std::strftime(text,sizeof(text),"%Y-%m-%d %H:%M",local)) return {};
+    if(!std::strftime(text,sizeof(text),"%Y-%m-%d %H:%M",&local)) return {};
     return text;
 }
 SavePages* mountedSavePages() {return mounted;}
